@@ -6,7 +6,7 @@
 
 | Skill | 路径 | 说明 |
 | :--- | :--- | :--- |
-| `embedded-c-style` | `skills/embedded-c-style` | 嵌入式 C 扁平架构、命名、Doxygen/步骤注释、Allman 大括号风格与零依赖 Python 自动巡检门禁 |
+| `embedded-c-style` | `skills/embedded-c-style` | 嵌入式 C 裸机分层架构、命名、Doxygen/步骤注释、左大括号换行风格与零依赖 Python 自动巡检门禁 |
 
 ## 导入方式
 

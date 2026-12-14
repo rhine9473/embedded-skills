@@ -377,8 +377,8 @@ def check_missing_braces(code_no_pp: str, path_str: str) -> list[Issue]:
     return issues
 
 
-def check_allman_braces(code_no_pp: str, path_str: str) -> list[Issue]:
-    """检查左大括号 { 是否单独换行（Allman 风格），放行初始化花括号与复合字面量。"""
+def check_brace_newline(code_no_pp: str, path_str: str) -> list[Issue]:
+    """检查左大括号 { 是否单独换行，放行初始化花括号与复合字面量。"""
     issues: list[Issue] = []
     reported_lines: set[int] = set()
     n = len(code_no_pp)
@@ -387,7 +387,7 @@ def check_allman_braces(code_no_pp: str, path_str: str) -> list[Issue]:
     def add_issue(line_no: int, message: str) -> None:
         if line_no not in reported_lines:
             reported_lines.add(line_no)
-            issues.append(Issue("ERROR", "ALLMAN_BRACE", path_str, line_no, message))
+            issues.append(Issue("ERROR", "BRACE_NEWLINE", path_str, line_no, message))
 
     # 1. if / for / while / switch 后的 { 不能与 ) 同行
     for m in re.finditer(r"\b(if|for|while|switch)\s*\(", code_no_pp):
@@ -400,20 +400,20 @@ def check_allman_braces(code_no_pp: str, path_str: str) -> list[Issue]:
             j += 1
         if j < n and code_no_pp[j] == "{":
             line_no = _offset_to_line(line_starts, j)
-            add_issue(line_no, f"'{m.group(1)}' 的左大括号 '{{' 必须单独换行（Allman 风格）")
+            add_issue(line_no, f"'{m.group(1)}' 的左大括号 '{{' 必须单独换行")
 
     # 2. else / do 后的 { 不能同行
     for m in re.finditer(r"\b(else|do)[ \t]+\{", code_no_pp):
         line_no = _offset_to_line(line_starts, m.end() - 1)
-        add_issue(line_no, f"'{m.group(1)}' 的左大括号 '{{' 必须单独换行（Allman 风格）")
+        add_issue(line_no, f"'{m.group(1)}' 的左大括号 '{{' 必须单独换行")
 
     # 3. struct/enum/union 定义与文件级函数定义后的 { 不能同行
     brace_depth = 0
     for idx, line in enumerate(code_no_pp.splitlines(), 1):
         if TYPE_OPEN_BRACE_RE.match(line):
-            add_issue(idx, "结构体/枚举/联合定义的左大括号 '{' 必须单独换行（Allman 风格）")
+            add_issue(idx, "结构体/枚举/联合定义的左大括号 '{' 必须单独换行")
         elif brace_depth == 0 and re.search(r"\)\s*\{", line) and "=" not in line.split("{", 1)[0]:
-            add_issue(idx, "函数定义的左大括号 '{' 必须单独换行（Allman 风格）")
+            add_issue(idx, "函数定义的左大括号 '{' 必须单独换行")
         brace_depth += line.count("{") - line.count("}")
         if brace_depth < 0:
             brace_depth = 0
@@ -456,7 +456,7 @@ def check_file(
     if path.suffix.lower() == ".c":
         issues.extend(check_file_static_prefix(code_no_pp, path_str))
     issues.extend(check_missing_braces(code_no_pp, path_str))
-    issues.extend(check_allman_braces(code_no_pp, path_str))
+    issues.extend(check_brace_newline(code_no_pp, path_str))
     return issues
 
 
