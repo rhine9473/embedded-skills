@@ -86,6 +86,15 @@ TYPE_OPEN_BRACE_RE = re.compile(
     r"^\s*(?:typedef\s+)?(?:struct|enum|union)\b[^{;=()]*\{"
 )
 
+# 嵌入式主循环应避免的动态堆分配调用
+HEAP_ALLOC_RE = re.compile(r"\b(malloc|calloc|realloc|free)\s*\(")
+
+# 业务层直接引用常见 MCU/SDK 底层头文件的跨层模式
+VENDOR_HEADER_INCLUDE_RE = re.compile(
+    r'^\s*#\s*include\s*[<"]((?:stm32|gd32|nrf|esp_|driver/|cmsis|core_cm|hal_conf)[^>"]*)[>"]',
+    re.IGNORECASE,
+)
+
 
 def is_protected_path(path: pathlib.Path, cfg: GuardConfig) -> bool:
     parts_lower = [p.lower() for p in path.parts]
@@ -246,7 +255,7 @@ def check_forbidden_names(
                 f"禁用晦涩数学符号 '{m_greek.group(0)}'，请改用直观英文全称",
             ))
 
-    fuzzy_suffixes = tuple(f"_{name}" for name in cfg.fuzzy_names) + ("_data",)
+    fuzzy_suffixes = tuple(f"_{name}" for name in cfg.fuzzy_names)
 
     for idx, line in enumerate(code_no_pp.splitlines(), 1):
         m_code_greek = GREEK_IN_CODE_RE.search(line)
@@ -279,8 +288,50 @@ def check_forbidden_names(
             if ident_lower in cfg.fuzzy_names or ident_lower.endswith(fuzzy_suffixes):
                 issues.append(Issue(
                     "WARN", "FUZZY_NAME", path_str, idx,
-                    f"标识符 '{ident}' 命名偏模糊（避免 ctx / work / *_data），建议改为具体业务名",
+                    f"标识符 '{ident}' 命名偏模糊（避免 ctx / work 等无语义泛称），建议改为具体业务名",
                 ))
+    return issues
+
+
+def check_heap_alloc(code_no_pp: str, path_str: str) -> list[Issue]:
+    """提醒嵌入式代码中的动态堆内存分配调用。"""
+    issues: list[Issue] = []
+    for idx, line in enumerate(code_no_pp.splitlines(), 1):
+        for match in HEAP_ALLOC_RE.finditer(line):
+            issues.append(Issue(
+                "WARN", "HEAP_ALLOC", path_str, idx,
+                f"检测到动态堆分配调用 '{match.group(1)}()'，嵌入式主循环应避免堆分配（初始化阶段确需使用请人工确认）",
+            ))
+    return issues
+
+
+def check_cross_layer_include(raw_text: str, path_str: str) -> list[Issue]:
+    """检查非底层业务文件是否跨过 HAL 直接引用 MCU/SDK 底层头文件。"""
+    issues: list[Issue] = []
+    in_block_comment = False
+    for idx, raw_line in enumerate(raw_text.splitlines(), 1):
+        line = raw_line
+        if in_block_comment:
+            end_pos = line.find("*/")
+            if end_pos == -1:
+                continue
+            line = line[end_pos + 2:]
+            in_block_comment = False
+        while "/*" in line:
+            start_pos = line.find("/*")
+            end_pos = line.find("*/", start_pos + 2)
+            if end_pos == -1:
+                line = line[:start_pos]
+                in_block_comment = True
+                break
+            line = line[:start_pos] + line[end_pos + 2:]
+        line = line.split("//", 1)[0]
+        m = VENDOR_HEADER_INCLUDE_RE.match(line)
+        if m:
+            issues.append(Issue(
+                "WARN", "CROSS_LAYER_INCLUDE", path_str, idx,
+                f"业务层文件直接引用了芯片/SDK 头文件 '{m.group(1)}'，建议通过 HAL 抽象层隔离",
+            ))
     return issues
 
 
@@ -399,6 +450,9 @@ def check_file(
 
     issues.extend(check_decorative_dividers(lines, path_str))
     issues.extend(check_forbidden_names(code_no_pp, text, path_str, cfg))
+    issues.extend(check_heap_alloc(code_no_pp, path_str))
+    if not is_protected_path(path, cfg):
+        issues.extend(check_cross_layer_include(text, path_str))
     if path.suffix.lower() == ".c":
         issues.extend(check_file_static_prefix(code_no_pp, path_str))
     issues.extend(check_missing_braces(code_no_pp, path_str))
