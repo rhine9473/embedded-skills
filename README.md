@@ -1,22 +1,31 @@
 # embedded-skills
 
-面向嵌入式 C / 固件开发的通用 Agent Skills 聚合仓库（遵循 [Agent Skills 规范](https://agentskills.io/specification)），适用于 Pi、Magpie Library、Claude Code、Cursor 等工具。
+面向嵌入式 C / 固件开发的领域包：既是标准的 **Pi Package**（同时提供 Skill 规范、Python 巡检脚本与 Harness 自动门禁），其 `skills/` 目录也遵循开放的 [Agent Skills 规范](https://agentskills.io/specification)，可供 Magpie Library、Claude Code、Cursor 等其他工具单独引用。
 
-## Skills 目录
+## 包含内容
 
-| Skill | 路径 | 说明 |
-| :--- | :--- | :--- |
-| `embedded-c-style` | `skills/embedded-c-style` | 嵌入式 C 裸机分层架构、命名、Doxygen/步骤注释、左大括号换行风格与零依赖 Python 自动巡检门禁 |
+| 类型 | 名称 | 路径 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **Skill** | `embedded-c-style` | `skills/embedded-c-style` | 嵌入式 C 裸机分层架构、命名、Doxygen/步骤注释、左大括号换行风格与零依赖 Python 自动巡检脚本（`scripts/check_c_guard.py`） |
+| **Pi Extension** | `pi-tool-c-guard` | `extensions/pi-tool-c-guard` | Pi Harness 级 `.c`/`.h` 门禁：首次 `read` 提醒加载规范、`edit`/`write` 前强制已读 `SKILL.md`、落盘后自动调用同包内的 `check_c_guard.py`（自动跳过 `%TEMP%`，老文件仅检相对 Git `HEAD` 的改动行 + 文件级规则） |
 
-## 导入方式
+## 安装方式
 
-### Magpie Library
-在 Magpie Library 中添加 GitHub Skill 源：
+### Pi Coding Agent（推荐：Skill + Harness 门禁一体化）
+直接作为 Pi Package 安装：
+
+```bash
+pi install git:github.com/rhine9473/embedded-skills
+```
+
+> 若此前通过 Magpie Library 或 `~/.pi/agent/skills/` 单独同步过 `embedded-c-style` 到 Pi，建议取消那份对 Pi 的勾选，避免加载两份同名 Skill。
+
+### Magpie Library / 其他 Agent（仅使用 Skill）
+其他不支持 Pi Package 的工具仍可直接拉取标准 Skill 目录：
 - **Repo**：`rhine9473/embedded-skills`
 - **Path**：`skills/embedded-c-style`
 
-### 手动 / Pi 本地安装
-将 `skills/embedded-c-style` 复制或符号链接到 `~/.pi/agent/skills/` 或项目 `.agents/skills/` 后执行 `/reload`。
+或将 `skills/embedded-c-style` 复制/软链到对应工具的 skills 目录（如 `.agents/skills/`）。
 
 ## 项目私有规则扩展（不污染公开仓）
 
@@ -32,4 +41,10 @@
   "protected_prefixes": ["drv_"],
   "protected_suffixes": [".ld"]
 }
+```
+
+## 本地验证
+
+```bash
+npm test
 ```

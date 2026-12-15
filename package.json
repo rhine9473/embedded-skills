@@ -1,0 +1,23 @@
+{
+  "name": "embedded-skills",
+  "version": "1.0.0",
+  "description": "面向嵌入式 C / 固件开发的 Pi 技能与门禁包：embedded-c-style 规范、check_c_guard.py 自动巡检脚本与 pi-tool-c-guard Harness 门禁。",
+  "keywords": [
+    "pi-package"
+  ],
+  "type": "module",
+  "scripts": {
+    "test": "node --test extensions/*/*.test.mjs"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/pi-tool-c-guard"
+    ],
+    "skills": [
+      "./skills/embedded-c-style"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}
