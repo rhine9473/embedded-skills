@@ -95,6 +95,10 @@ VENDOR_HEADER_INCLUDE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# 独立十进制整数后带单独 U/u 后缀（排除 0x.../0b.../UL/ULL/浮点/标识符尾部）
+REDUNDANT_DECIMAL_U_RE = re.compile(r"(?<![A-Za-z0-9_.])([0-9]+)[uU](?![A-Za-z0-9_])")
+INT32_MAX = 2_147_483_647
+
 
 def is_protected_path(path: pathlib.Path, cfg: GuardConfig) -> bool:
     parts_lower = [p.lower() for p in path.parts]
@@ -421,6 +425,25 @@ def check_brace_newline(code_no_pp: str, path_str: str) -> list[Issue]:
     return issues
 
 
+def check_redundant_u_suffix(code_no_pp: str, path_str: str) -> list[Issue]:
+    """检查日常小十进制整数后无意义加 U 后缀（放行 1U << n、~0U 及超 INT32_MAX 常量）。"""
+    issues: list[Issue] = []
+    for idx, line in enumerate(code_no_pp.splitlines(), 1):
+        for m in REDUNDANT_DECIMAL_U_RE.finditer(line):
+            digits = m.group(1)
+            if int(digits, 10) > INT32_MAX:
+                continue
+            if re.match(r"\s*<<", line[m.end():]):
+                continue
+            if re.search(r"~\s*$", line[:m.start()]):
+                continue
+            issues.append(Issue(
+                "ERROR", "REDUNDANT_U_SUFFIX", path_str, idx,
+                f"日常小整数 '{m.group(0)}' 无需加防御性 U 后缀，直接写 '{digits}'（仅在左移防 UB 或超 int 范围时使用）",
+            ))
+    return issues
+
+
 def check_file(
     path: pathlib.Path,
     *,
@@ -457,6 +480,7 @@ def check_file(
         issues.extend(check_file_static_prefix(code_no_pp, path_str))
     issues.extend(check_missing_braces(code_no_pp, path_str))
     issues.extend(check_brace_newline(code_no_pp, path_str))
+    issues.extend(check_redundant_u_suffix(code_no_pp, path_str))
     return issues
 
 

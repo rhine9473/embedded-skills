@@ -20,7 +20,7 @@ description: 嵌入式 C 语言的裸机工程架构、命名、注释、左大�
 ## 2. 模块与函数设计
 - **扁平优先**：优先使用直观的扁平结构体组织强关联数据（替代平行数组），不为追求“面向对象”而堆叠单实现封装层。
 - **状态收口与栈内存**：跨函数共享状态或大块缓冲收口到模块内 `static` 结构体（使用具体业务名，避免 `ctx`/`work` 等无语义泛称）；单函数内的小临时缓冲留在栈上，嵌入式主循环中避免动态堆分配（`malloc`/`free`）。
-- **边界严检、内部简洁**：外部输入与持久化读取边界必须校验长度、范围与完整性；前置条件已由内部保证的私有函数不做重复空指针/越界兜底；纯计算函数直接 `return` 有效值，不用 `status + out_*` 冗余出参。
+- **边界严检、内部简洁**：外部输入与持久化读取边界必须校验长度、范围与完整性；前置条件已由内部保证的私有函数不做重复空指针/越界兜底；纯计算函数直接 `return` 有效值，不用 `status + out_*` 冗余出参；日常小整数直接写 `0`/`1`/`2`，禁用防御性 `U` 后缀（仅在 `1U << 31` 防移位 UB、超过 32 位 `int` 范围的大常量或消除实际编译警告时加 `U`/`UL`/`ULL`）。
 - **回调与函数指针表**：仅在多硬件/多实现解耦场景使用操作表，统一命名为 `*_ops_t`；异步事件回调统一以 `*_cb` 结尾。
 
 ## 3. 命名约定
@@ -105,7 +105,7 @@ uint16_t voltage_filter_update(uint8_t channel, uint16_t voltage_mv)
 static void _voltage_window_push(voltage_window_t *window, uint16_t voltage_mv)
 {
     window->samples[window->write_index] = voltage_mv;
-    window->write_index = (uint8_t)((window->write_index + 1U) % VOLTAGE_WINDOW_SIZE);
+    window->write_index = (uint8_t)((window->write_index + 1) % VOLTAGE_WINDOW_SIZE);
     if (window->count < VOLTAGE_WINDOW_SIZE)
     {
         window->count++;
@@ -120,7 +120,7 @@ static void _voltage_window_push(voltage_window_t *window, uint16_t voltage_mv)
  */
 static uint16_t _voltage_window_trimmed_avg(const voltage_window_t *window)
 {
-    uint32_t sum = 0U;                           // 窗口电压总和 (mV)
+    uint32_t sum = 0;                            // 窗口电压总和 (mV)
     uint16_t min_voltage = window->samples[0];   // 最小电压 (mV)
     uint16_t max_voltage = window->samples[0];   // 最大电压 (mV)
 
@@ -140,7 +140,7 @@ static uint16_t _voltage_window_trimmed_avg(const voltage_window_t *window)
     }
 
     // (总和 - 极值和) / (总数 - 极值数)
-    return (uint16_t)((sum - min_voltage - max_voltage) / (uint32_t)(window->count - 2U));
+    return (uint16_t)((sum - min_voltage - max_voltage) / (window->count - 2));
 }
 ```
 
