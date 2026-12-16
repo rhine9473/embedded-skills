@@ -27,6 +27,7 @@ const jiti = createJiti(import.meta.url, {
 
 const {
   BUNDLED_SKILL_DIR,
+  checkProtectedPath,
   default: piToolCGuardExtension,
   detectFileEol,
   filterGuardResultByChangedLines,
@@ -36,6 +37,7 @@ const {
   isCSourceFile,
   isMatchingSkillFile,
   isTempPath,
+  loadGuardPathRules,
   parseUnifiedDiffChangedLines,
   resolvePythonRunner,
   resolveSkillPaths,
@@ -44,14 +46,19 @@ const {
 
 function createHarness(options = {}) {
   const handlers = new Map();
+  const commands = new Map();
   const pi = {
     on(event, fn) {
       if (!handlers.has(event)) handlers.set(event, []);
       handlers.get(event).push(fn);
     },
+    registerCommand(name, def) {
+      commands.set(name, def);
+    },
   };
   piToolCGuardExtension(pi, options);
   return {
+    commands,
     async emit(event, payload, ctx) {
       let last;
       for (const fn of handlers.get(event) ?? []) {
@@ -721,4 +728,234 @@ test("Pi package manifest exposes existing skills and loads extension cleanly", 
   const res = await loadExtensions(entryPaths, repoRoot);
   assert.equal(res.errors.length, 0, `Extension load errors: ${JSON.stringify(res.errors)}`);
   assert.equal(res.extensions.length, entryPaths.length);
+});
+
+test("protected path detection scopes to project root and supports allowed_protected_paths", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-c-guard-prot-unit-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  // Outer ancestor named "hal" must NOT mark ordinary repo files as protected.
+  const repoDir = path.join(tmp, "hal", "my-firmware");
+  fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, "app", "biz"), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, "app", "hal", "ota"), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, "app", "hal", "clock"), { recursive: true });
+
+  const cfgPath = path.join(repoDir, ".c-guard.json");
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({
+      allowed_protected_paths: ["app/hal/ota/"],
+    }),
+    "utf8",
+  );
+  const rules = loadGuardPathRules(cfgPath);
+
+  const bizFile = path.join(repoDir, "app", "biz", "meter.c");
+  const allowedOtaFile = path.join(repoDir, "app", "hal", "ota", "ota.c");
+  const blockedClockFile = path.join(repoDir, "app", "hal", "clock", "sysclk.c");
+  const iocFile = path.join(repoDir, "stm32.ioc");
+
+  assert.equal(checkProtectedPath(bizFile, rules, repoDir).isProtected, false);
+  assert.equal(checkProtectedPath(bizFile, rules, repoDir).isProtectedLayer, false);
+
+  const otaCheck = checkProtectedPath(allowedOtaFile, rules, repoDir);
+  assert.equal(otaCheck.isProtectedLayer, true);
+  assert.equal(otaCheck.allowedByConfig, true);
+  assert.equal(otaCheck.isProtected, false);
+
+  const clockCheck = checkProtectedPath(blockedClockFile, rules, repoDir);
+  assert.equal(clockCheck.isProtected, true);
+  assert.equal(clockCheck.displayPath, "app/hal/clock/sysclk.c");
+  assert.equal(clockCheck.displayDir, "app/hal/clock/");
+
+  assert.equal(checkProtectedPath(iocFile, rules, repoDir).isProtected, true);
+});
+
+test("protected paths are gated before write via interactive prompt or non-interactive block, and pass --allow-protected after approval", async (t) => {
+  const installedSkill = resolveSkillPaths();
+  const py = await resolvePythonRunner();
+  if (!installedSkill?.guardScript || !py) {
+    t.skip("embedded-c-style check_c_guard.py or Python 3 not available in this environment");
+    return;
+  }
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-c-guard-prot-e2e-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const repoDir = path.join(tmp, "repo");
+  const otaDir = path.join(repoDir, "app", "hal", "components", "ota");
+  fs.mkdirSync(otaDir, { recursive: true });
+  const otaFile = path.join(otaDir, "ota.c");
+  const flashFile = path.join(otaDir, "flash_if.c");
+  const iocFile = path.join(repoDir, "board.ioc");
+
+  const initialOta = [
+    "static int _ota_ready(int channel_index)",
+    "{",
+    "    if (channel_index > 0)",
+    "    {",
+    "        return 1;",
+    "    }",
+    "    return 0;",
+    "}",
+    "",
+  ].join("\n");
+  fs.writeFileSync(otaFile, initialOta, "utf8");
+  fs.writeFileSync(flashFile, initialOta, "utf8");
+  fs.writeFileSync(iocFile, "Mcu.Family=STM32U5\n", "utf8");
+
+  execFileSync("git", ["init"], { cwd: repoDir, stdio: "ignore" });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir, stdio: "ignore" });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "ignore" });
+  execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });
+
+  const harness = createHarness({
+    resolveSkill: () => installedSkill,
+    isTempFile: () => false,
+  });
+
+  const selectPrompts = [];
+  let nextChoice = (_title, choices) => choices[choices.length - 1]; // default: deny
+  const notices = [];
+  const makeCtx = (hasUI) => ({
+    cwd: repoDir,
+    hasUI,
+    sessionManager: { getBranch: () => [] },
+    ui: {
+      async select(title, choices) {
+        selectPrompts.push({ title, choices });
+        return nextChoice(title, choices);
+      },
+      notify(msg) {
+        notices.push(msg);
+      },
+    },
+  });
+
+  const uiCtx = makeCtx(true);
+  await harness.emit("session_start", { type: "session_start", reason: "startup" }, uiCtx);
+  await harness.emit(
+    "tool_result",
+    {
+      toolName: "read",
+      toolCallId: "r-skill",
+      input: { path: installedSkill.skillFile },
+      content: [{ type: "text", text: "skill" }],
+      isError: false,
+    },
+    uiCtx,
+  );
+
+  // 1. Non-interactive mode blocks protected path before write.
+  const headlessBlocked = await harness.emit(
+    "tool_call",
+    { toolName: "edit", toolCallId: "e-headless", input: { path: otaFile } },
+    makeCtx(false),
+  );
+  assert.equal(headlessBlocked?.block, true);
+  assert.match(headlessBlocked.reason, /allowed_protected_paths/);
+
+  // 2. Interactive user denies -> blocked before write.
+  nextChoice = (_t, choices) => choices[choices.length - 1];
+  const denied = await harness.emit(
+    "tool_call",
+    { toolName: "edit", toolCallId: "e-deny", input: { path: otaFile } },
+    uiCtx,
+  );
+  assert.equal(denied?.block, true);
+  assert.match(denied.reason, /用户拒绝/);
+  assert.equal(selectPrompts.length, 1);
+
+  // 3. Interactive user approves directory -> allowed, and post-write check suppresses PROTECTED_PATH.
+  nextChoice = (_t, choices) => choices[0]; // allow directory
+  const allowedCall = await harness.emit(
+    "tool_call",
+    { toolName: "edit", toolCallId: "e-allow-dir", input: { path: otaFile } },
+    uiCtx,
+  );
+  assert.equal(allowedCall, undefined);
+  assert.equal(selectPrompts.length, 2);
+
+  // Clean edit in approved protected directory passes with 0 errors (no PROTECTED_PATH!).
+  fs.writeFileSync(otaFile, initialOta.replace("return 1;", "return 2;"), "utf8");
+  const cleanRes = await harness.emit(
+    "tool_result",
+    {
+      toolName: "edit",
+      toolCallId: "e-allow-dir",
+      input: { path: otaFile },
+      content: [{ type: "text", text: "Edited ota.c" }],
+      isError: false,
+    },
+    uiCtx,
+  );
+  assert.equal(cleanRes, undefined, "approved protected dir edit with clean code should pass");
+
+  // 4. Sibling file in the same approved directory does NOT re-prompt, but STILL catches style errors.
+  const siblingCall = await harness.emit(
+    "tool_call",
+    { toolName: "edit", toolCallId: "e-sibling-bad", input: { path: flashFile } },
+    uiCtx,
+  );
+  assert.equal(siblingCall, undefined);
+  assert.equal(selectPrompts.length, 2, "sibling file in approved dir should not re-prompt");
+
+  fs.writeFileSync(flashFile, initialOta.replace("return 1;", "return 1U;"), "utf8");
+  const styleErrRes = await harness.emit(
+    "tool_result",
+    {
+      toolName: "edit",
+      toolCallId: "e-sibling-bad",
+      input: { path: flashFile },
+      content: [{ type: "text", text: "Edited flash_if.c" }],
+      isError: false,
+    },
+    uiCtx,
+  );
+  assert.ok(styleErrRes);
+  assert.equal(styleErrRes.isError, true);
+  assert.match(styleErrRes.content[1].text, /REDUNDANT_U_SUFFIX/);
+  assert.doesNotMatch(styleErrRes.content[1].text, /PROTECTED_PATH/);
+
+  // 5. Protected non-C file (.ioc) is also gated in tool_call.
+  nextChoice = (_t, choices) => choices[choices.length - 1];
+  const iocDenied = await harness.emit(
+    "tool_call",
+    { toolName: "edit", toolCallId: "e-ioc", input: { path: iocFile } },
+    uiCtx,
+  );
+  assert.equal(iocDenied?.block, true);
+
+  // 6. `/c-guard reset` clears approvals so the directory prompts again.
+  const cmd = harness.commands.get("c-guard");
+  assert.ok(cmd);
+  await cmd.handler("reset", uiCtx);
+  assert.match(notices[notices.length - 1], /已清空/);
+  nextChoice = (_t, choices) => choices[choices.length - 1];
+  const blockedAfterReset = await harness.emit(
+    "tool_call",
+    { toolName: "edit", toolCallId: "e-after-reset", input: { path: otaFile } },
+    uiCtx,
+  );
+  assert.equal(blockedAfterReset?.block, true);
+
+  // 7. Adding allowed_protected_paths in .c-guard.json exempts both TS pre-gate and real check_c_guard.py.
+  const cfgPath = path.join(repoDir, ".c-guard.json");
+  fs.writeFileSync(cfgPath, JSON.stringify({ allowed_protected_paths: ["app/hal/components/ota/"] }), "utf8");
+  const promptCountBeforeCfg = selectPrompts.length;
+  const cfgAllowedCall = await harness.emit(
+    "tool_call",
+    { toolName: "edit", toolCallId: "e-cfg-allow", input: { path: otaFile } },
+    uiCtx,
+  );
+  assert.equal(cfgAllowedCall, undefined);
+  assert.equal(selectPrompts.length, promptCountBeforeCfg, "allowed_protected_paths should skip prompt");
+
+  const pyDirect = await runCGuard(installedSkill.guardScript, otaFile, {
+    extraRulesPath: cfgPath,
+    cwd: repoDir,
+  });
+  assert.equal(pyDirect.status, "ok", `expected real check_c_guard.py to honor allowed_protected_paths, got: ${pyDirect.output}`);
 });

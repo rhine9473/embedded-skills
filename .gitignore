@@ -5,3 +5,4 @@ __pycache__/
 Thumbs.db
 .c-guard.json
 node_modules/
+package-lock.json

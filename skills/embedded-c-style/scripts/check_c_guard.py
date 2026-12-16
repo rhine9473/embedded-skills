@@ -37,6 +37,7 @@ class GuardConfig:
     })
     protected_prefixes: tuple[str, ...] = ("hal_", "bsp_", "port_")
     protected_suffixes: tuple[str, ...] = (".ioc",)
+    allowed_protected_paths: list[str] = field(default_factory=list)
     forbidden_abbr: dict[str, str] = field(default_factory=lambda: {
         "sig": "signal",
         "denom": "denominator",
@@ -56,6 +57,11 @@ class GuardConfig:
         if "protected_suffixes" in data:
             merged = list(self.protected_suffixes) + [str(x).lower() for x in data["protected_suffixes"]]
             self.protected_suffixes = tuple(dict.fromkeys(merged))
+        if "allowed_protected_paths" in data and isinstance(data["allowed_protected_paths"], list):
+            for entry in data["allowed_protected_paths"]:
+                norm = _normalize_rel_rule_path(str(entry))
+                if norm and norm not in self.allowed_protected_paths:
+                    self.allowed_protected_paths.append(norm)
         if "forbidden_abbr" in data and isinstance(data["forbidden_abbr"], dict):
             for k, v in data["forbidden_abbr"].items():
                 self.forbidden_abbr[str(k).lower()] = str(v)
@@ -100,16 +106,92 @@ REDUNDANT_DECIMAL_U_RE = re.compile(r"(?<![A-Za-z0-9_.])([0-9]+)[uU](?![A-Za-z0-
 INT32_MAX = 2_147_483_647
 
 
-def is_protected_path(path: pathlib.Path, cfg: GuardConfig) -> bool:
-    parts_lower = [p.lower() for p in path.parts]
+def _normalize_rel_rule_path(raw: str) -> str:
+    norm = raw.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.strip("/")
+    return norm.lower()
+
+
+def find_project_root(
+    path: pathlib.Path,
+    fallback_cwd: pathlib.Path | None = None,
+) -> pathlib.Path | None:
+    """定位最近的仓库根目录（含 .git 或 .c-guard.json），避免外层目录名误伤。"""
+    resolved = path.resolve()
+    cur = resolved if resolved.is_dir() else resolved.parent
+    for _ in range(16):
+        if (cur / ".git").exists() or (cur / ".c-guard.json").is_file():
+            return cur
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    if fallback_cwd is not None:
+        try:
+            cwd_resolved = fallback_cwd.resolve()
+            resolved.relative_to(cwd_resolved)
+            return cwd_resolved
+        except ValueError:
+            pass
+    return None
+
+
+def _relative_for_protection(
+    path: pathlib.Path,
+    base_dir: pathlib.Path | None = None,
+) -> pathlib.Path:
+    if base_dir is not None:
+        try:
+            return path.resolve().relative_to(base_dir.resolve())
+        except ValueError:
+            pass
+    return path
+
+
+def is_allowed_protected_path(
+    path: pathlib.Path,
+    cfg: GuardConfig,
+    base_dir: pathlib.Path | None = None,
+) -> bool:
+    if not cfg.allowed_protected_paths:
+        return False
+    rel = _relative_for_protection(path, base_dir)
+    rel_posix = _normalize_rel_rule_path(rel.as_posix())
+    if not rel_posix:
+        return False
+    for allowed in cfg.allowed_protected_paths:
+        if rel_posix == allowed or rel_posix.startswith(allowed + "/"):
+            return True
+    return False
+
+
+def is_protected_layer_path(
+    path: pathlib.Path,
+    cfg: GuardConfig,
+    base_dir: pathlib.Path | None = None,
+) -> bool:
+    rel = _relative_for_protection(path, base_dir)
+    parts_lower = [p.lower() for p in rel.parts]
     if any(p in cfg.protected_dirs for p in parts_lower[:-1]):
         return True
-    name_lower = path.name.lower()
+    name_lower = rel.name.lower()
     if name_lower.startswith(cfg.protected_prefixes):
         return True
-    if path.suffix.lower() in cfg.protected_suffixes:
+    if rel.suffix.lower() in cfg.protected_suffixes:
         return True
     return False
+
+
+def is_protected_path(
+    path: pathlib.Path,
+    cfg: GuardConfig,
+    base_dir: pathlib.Path | None = None,
+) -> bool:
+    if not is_protected_layer_path(path, cfg, base_dir):
+        return False
+    return not is_allowed_protected_path(path, cfg, base_dir)
 
 
 def strip_comments_and_strings(text: str) -> str:
@@ -450,11 +532,13 @@ def check_file(
     cfg: GuardConfig,
     allow_protected: bool,
     expect_eol: str | None,
+    base_dir: pathlib.Path | None = None,
 ) -> list[Issue]:
     issues: list[Issue] = []
     path_str = str(path)
+    resolved_base = base_dir if base_dir is not None else find_project_root(path, pathlib.Path.cwd())
 
-    if not allow_protected and is_protected_path(path, cfg):
+    if not allow_protected and is_protected_path(path, cfg, resolved_base):
         issues.append(Issue(
             "ERROR", "PROTECTED_PATH", path_str, 0,
             "命中分层隔离受保护路径（hal/bsp/port/drivers/.ioc），未经明确授权严禁修改",
@@ -474,7 +558,7 @@ def check_file(
     issues.extend(check_decorative_dividers(lines, path_str))
     issues.extend(check_forbidden_names(code_no_pp, text, path_str, cfg))
     issues.extend(check_heap_alloc(code_no_pp, path_str))
-    if not is_protected_path(path, cfg):
+    if not is_protected_layer_path(path, cfg, resolved_base):
         issues.extend(check_cross_layer_include(text, path_str))
     if path.suffix.lower() == ".c":
         issues.extend(check_file_static_prefix(code_no_pp, path_str))
@@ -568,6 +652,7 @@ def main(argv: Iterable[str]) -> int:
         except RuntimeError as exc:
             print(f"[ERROR] GIT_FAILED | {exc}", file=sys.stderr)
             return 2
+        repo_path = pathlib.Path(args.repo)
         for path, head_eol in targets:
             checked_count += 1
             all_issues.extend(check_file(
@@ -575,6 +660,7 @@ def main(argv: Iterable[str]) -> int:
                 cfg=cfg,
                 allow_protected=args.allow_protected,
                 expect_eol=args.expect_eol or head_eol,
+                base_dir=repo_path,
             ))
 
     for file_arg in args.files:
