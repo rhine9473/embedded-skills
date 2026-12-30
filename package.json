@@ -1,5 +1,5 @@
 {
-  "name": "embedded-skills",
+  "name": "rhine-pi-embedded",
   "version": "1.0.0",
   "description": "面向嵌入式软硬件开发的 Pi 技能与门禁包：包含嵌入式 C 规范与门禁（embedded-c-style / pi-tool-c-guard），以及嘉立创 EDA 原理图与 PCB 全量审计技能与门禁（lceda-pcb-audit / pi-tool-lceda-audit）。",
   "keywords": [

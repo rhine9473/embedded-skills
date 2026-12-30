@@ -1,4 +1,4 @@
-# embedded-skills
+# rhine-pi-embedded
 
 面向嵌入式软硬件开发的领域包：既是标准的 **Pi Package**（同时提供 Skill 规范、Python 巡检/审计脚本与 Harness 自动门禁），其 `skills/` 目录也遵循开放的 [Agent Skills 规范](https://agentskills.io/specification)，可供 Magpie Library、Claude Code、Cursor 等其他工具单独引用。
 
@@ -17,14 +17,14 @@
 直接作为 Pi Package 安装：
 
 ```bash
-pi install git:github.com/rhine9473/embedded-skills
+pi install git:github.com/rhine9473/rhine-pi-embedded
 ```
 
 > 若此前通过 Magpie Library 或 `~/.pi/agent/skills/` 单独同步过 `embedded-c-style` 到 Pi，建议取消那份对 Pi 的勾选，避免加载两份同名 Skill。
 
 ### Magpie Library / 其他 Agent（仅使用 Skill）
 其他不支持 Pi Package 的工具仍可直接拉取标准 Skill 目录：
-- **Repo**：`rhine9473/embedded-skills`
+- **Repo**：`rhine9473/rhine-pi-embedded`
 - **Path**：`skills/embedded-c-style` 或 `skills/lceda-pcb-audit`
 
 或将对应目录复制/软链到工具的 skills 目录（如 `.agents/skills/`）。
